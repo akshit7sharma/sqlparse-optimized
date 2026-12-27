@@ -96,15 +96,19 @@ def imt(token, i=None, m=None, t=None):
         return True
     if m:
         if isinstance(m, list):
-            if any(token.match(*pattern) for pattern in m):
-                return True
+            match = token.match
+            for pattern in m:
+                if match(*pattern):
+                    return True
         elif token.match(*m):
             return True
     if t:
+        ttype = token.ttype
         if isinstance(t, list):
-            if any(token.ttype in ttype for ttype in t):
-                return True
-        elif token.ttype in t:
+            for tt in t:
+                if ttype in tt:
+                    return True
+        elif ttype in t:
             return True
     return False
 
