@@ -85,6 +85,46 @@ class Lexer:
             for rx, tt in SQL_REGEX
         ]
 
+    def _combined_regex(self):
+        """One alternation of every rule, in rule order.
+
+        ``re`` tries alternatives left to right and the first one that
+        matches wins, which is exactly the semantics of trying the rules
+        one by one. Returns ``(match, actions)`` or ``None`` when the
+        rules cannot be merged (non-pattern matchers, mixed flags, named
+        groups or backreferences); the caller then keeps the rule loop.
+        The cache is keyed on the rule list itself, so ``set_SQL_REGEX``,
+        ``clear`` or editing ``_SQL_REGEX`` in place all rebuild it.
+        """
+        rules = tuple(self._SQL_REGEX)
+        cached = self.__dict__.get('_combined_cache')
+        if cached is not None and cached[0] == rules:
+            return cached[1]
+        combined = None
+        patterns = [getattr(rexmatch, '__self__', None) for rexmatch, _ in rules]
+        if rules and all(isinstance(p, re.Pattern) for p in patterns):
+            flags = {p.flags for p in patterns}
+            mergeable = (
+                len(flags) == 1
+                and not any(p.groupindex for p in patterns)
+                and not any(re.search(r'\\[1-9]|\(\?P=', p.pattern)
+                            for p in patterns)
+            )
+            if mergeable:
+                try:
+                    rx = re.compile(
+                        '|'.join(f'(?P<_r{i}>{p.pattern})'
+                                 for i, p in enumerate(patterns)),
+                        flags.pop())
+                except re.error:
+                    rx = None
+                if rx is not None:
+                    actions = {f'_r{i}': action
+                               for i, (_, action) in enumerate(rules)}
+                    combined = (rx.match, actions)
+        self._combined_cache = (rules, combined)
+        return combined
+
     def add_keywords(self, keywords):
         """Add keyword dictionaries. Keywords are looked up in the same order
         that dictionaries were added."""
@@ -135,6 +175,12 @@ class Lexer:
         delimited_spans = keywords.find_delimited_spans(text)
         span_openers = delimited_spans.openers
 
+        combined = self._combined_regex()
+        if combined is not None:
+            yield from self._get_tokens_combined(
+                text, delimited_spans, span_openers, *combined)
+            return
+
         iterable = enumerate(text)
         for pos, char in iterable:
             # Only positions the lexer actually reaches may open a
@@ -163,6 +209,42 @@ class Lexer:
                 break
             else:
                 yield tokens.Error, char
+
+    def _get_tokens_combined(self, text, delimited_spans, span_openers,
+                             match, actions):
+        """Same token stream as the rule loop above, using one combined
+        regex and an explicit position instead of enumerate()+consume()."""
+        token_type = tokens._TokenType
+        as_keyword = keywords.PROCESS_AS_KEYWORD
+        is_keyword = self.is_keyword
+        error = tokens.Error
+        n = len(text)
+        pos = 0
+        while pos < n:
+            if pos in span_openers:
+                resolved = delimited_spans.resolve(pos)
+                if resolved is not None:
+                    end, ttype = resolved
+                    yield ttype, text[pos:end]
+                    if end - pos - 1 < 0:
+                        consume(iter(()), end - pos - 1)  # same error as before
+                    pos = end
+                    continue
+
+            m = match(text, pos)
+            if m is None:
+                yield error, text[pos]
+                pos += 1
+                continue
+            action = actions[m.lastgroup]
+            if isinstance(action, token_type):
+                yield action, m.group()
+            elif action is as_keyword:
+                yield is_keyword(m.group())
+            end = m.end()
+            if end - pos - 1 < 0:
+                consume(iter(()), end - pos - 1)  # same error as before
+            pos = end
 
 
 def tokenize(sql, encoding=None):

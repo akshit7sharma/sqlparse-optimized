@@ -273,3 +273,55 @@ def test_cli_commands():
 ])
 def test_delimiters_in_strings_and_comments(sql, expected):
     assert expected in list(lexer.tokenize(sql))
+
+
+# The lexer matches all rules with one combined regex when it can, and
+# falls back to trying the rules one by one otherwise. Both paths must
+# produce the same token stream.
+
+_EQUIVALENCE_SQL = [
+    "select * from foo where bar = 'baz' -- comment\n",
+    "SELECT a.b, `c`, \"d\", [e] FROM t1 LEFT OUTER JOIN t2 ON t1.x = t2.y",
+    "insert into t values (1, 'it''s', $$dollar$$, E'\\n', -1.5e-3, :p, %s, ?)",
+    "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$",
+    "select x::int, y ->> 'k', z #> '{a}' from t order by a desc nulls last",
+    "/* multi\nline */ select 1; GO 2\nselect 'unterminated",
+    "select \u00e9, \u4e2d from t where x = '\U0001F600'",
+]
+
+
+def _rule_loop_tokens(sql):
+    lex = lexer.Lexer()
+    lex.default_initialization()
+    lex._combined_regex = lambda: None
+    return list(lex.get_tokens(sql))
+
+
+@pytest.mark.parametrize('s', _EQUIVALENCE_SQL)
+def test_combined_regex_matches_rule_loop(s):
+    lex = lexer.Lexer()
+    lex.default_initialization()
+    assert lex._combined_regex() is not None
+    assert list(lex.get_tokens(s)) == _rule_loop_tokens(s)
+
+
+def test_custom_regex_with_backreference_uses_rule_loop():
+    lex = lexer.Lexer()
+    lex.clear()
+    lex.set_SQL_REGEX([(r"(a)\1", T.Keyword), (r"\s+", T.Whitespace),
+                       (r"\w+", T.Name)])
+    assert lex._combined_regex() is None
+    assert list(lex.get_tokens("aa ab")) == [
+        (T.Keyword, "aa"), (T.Whitespace, " "), (T.Name, "ab")]
+
+
+def test_combined_regex_follows_rule_changes():
+    lex = lexer.Lexer()
+    lex.clear()
+    lex.set_SQL_REGEX([(r"\w+", T.Name), (r"\s+", T.Whitespace)])
+    assert list(lex.get_tokens("a b")) == [
+        (T.Name, "a"), (T.Whitespace, " "), (T.Name, "b")]
+    lex.set_SQL_REGEX([(r"\w+", T.Keyword), (r"\s+", T.Whitespace)])
+    assert list(lex.get_tokens("a")) == [(T.Keyword, "a")]
+    lex._SQL_REGEX.insert(0, (lexer.re.compile("a").match, T.Number))
+    assert list(lex.get_tokens("a")) == [(T.Number, "a")]
