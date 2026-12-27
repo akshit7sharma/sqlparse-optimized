@@ -240,15 +240,23 @@ class TokenList(Token):
         if not isinstance(funcs, (list, tuple)):
             funcs = (funcs,)
 
+        tokens = self.tokens
         if reverse:
             assert end is None
             indexes = range(start - 2, -1, -1)
         else:
             if end is None:
-                end = len(self.tokens)
+                end = len(tokens)
             indexes = range(start, end)
+        if len(funcs) == 1:
+            func = funcs[0]
+            for idx in indexes:
+                token = tokens[idx]
+                if func(token):
+                    return idx, token
+            return None, None
         for idx in indexes:
-            token = self.tokens[idx]
+            token = tokens[idx]
             for func in funcs:
                 if func(token):
                     return idx, token
